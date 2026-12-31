@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>select your file</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="preconnect" href="https://staticimgly.com" crossorigin />
   <style>
     * {
       margin: 0;
@@ -14,6 +16,7 @@
     html, body {
       width: 100%;
       min-height: 100vh;
+      min-height: 100dvh;
       background-color: #000000;
       color: #ffffff;
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -26,7 +29,6 @@
       justify-content: center;
       padding: 24px;
       gap: 24px;
-      transition: outline 0.15s ease;
     }
 
     body.dragover {
@@ -61,33 +63,49 @@
     }
 
     #drop-zone.disabled {
-      opacity: 0.6;
+      opacity: 0.7;
       pointer-events: none;
     }
 
     #result-img {
       display: none;
       max-width: min(90vw, 800px);
-      max-height: 65vh;
+      max-height: 60vh;
+      max-height: 60dvh;
       object-fit: contain;
     }
 
-    #download-btn {
+    #download-actions {
       display: none;
-      padding: 12px 28px;
-      border: 1px solid #ffffff;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .download-btn {
+      padding: 12px 24px;
       border-radius: 10px;
-      background: #ffffff;
-      color: #000000;
       font-size: 15px;
       font-weight: 500;
-      text-decoration: none;
       cursor: pointer;
       transition: opacity 0.15s ease;
     }
 
-    #download-btn:hover {
+    .download-btn:hover {
       opacity: 0.85;
+    }
+
+    #download-black {
+      background: #000000;
+      color: #ffffff;
+      border: 1px solid #ffffff;
+    }
+
+    #download-white {
+      background: #ffffff;
+      color: #000000;
+      border: 1px solid #ffffff;
     }
 
     #error-msg {
@@ -103,29 +121,143 @@
   <input type="file" id="file-input" accept="image/*" />
   <label for="file-input" id="drop-zone">select your file</label>
   <img id="result-img" alt="Output" />
-  <a id="download-btn" download="resultant.png">download</a>
+  <div id="download-actions">
+    <button type="button" id="download-black" class="download-btn">download black</button>
+    <button type="button" id="download-white" class="download-btn">download white</button>
+  </div>
   <div id="error-msg"></div>
 
   <script type="module">
-    import { removeBackground } from 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
+    import { removeBackground, preload } from 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
 
     const fileInput = document.getElementById('file-input');
     const dropZone = document.getElementById('drop-zone');
     const resultImg = document.getElementById('result-img');
-    const downloadBtn = document.getElementById('download-btn');
+    const downloadActions = document.getElementById('download-actions');
+    const downloadBlack = document.getElementById('download-black');
+    const downloadWhite = document.getElementById('download-white');
     const errorMsg = document.getElementById('error-msg');
 
+    const MAX_DIMENSION = 1280;
+
     let currentObjectUrl = null;
+    let currentCutoutImage = null;
+    let currentBaseName = 'resultant';
+    let isProcessing = false;
+    let progressMap = new Map();
+    let maxPct = 0;
+
+    function updateProgress(key, current, total) {
+      if (!isProcessing) {
+        return;
+      }
+      if (key && key.startsWith('compute:')) {
+        dropZone.textContent = 'removing bg...';
+        return;
+      }
+      if (!total || total <= 0) {
+        return;
+      }
+      progressMap.set(key || 'asset', { current: Math.min(current, total), total });
+      let sumCurrent = 0;
+      let sumTotal = 0;
+      for (const entry of progressMap.values()) {
+        sumCurrent += entry.current;
+        sumTotal += entry.total;
+      }
+      if (sumTotal <= 0) {
+        return;
+      }
+      const pct = Math.min(99, Math.round((sumCurrent / sumTotal) * 100));
+      if (pct > maxPct) {
+        maxPct = pct;
+      }
+      dropZone.textContent = `loading ${maxPct}%`;
+    }
+
+    const baseConfig = {
+      model: 'isnet_quint8',
+      device: 'cpu',
+      output: { format: 'image/png', quality: 0.9 },
+      progress: updateProgress
+    };
+
+    const preloadPromise = preload(baseConfig).catch(() => {});
+
+    async function downscaleImage(file) {
+      const bitmap = await createImageBitmap(file);
+      const { width, height } = bitmap;
+      const scale = Math.min(1, MAX_DIMENSION / Math.max(width, height));
+      if (scale >= 1) {
+        bitmap.close();
+        return file;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      return await new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (blob) {
+            resolve(blob);
+          } else {
+            reject(new Error('Image resize failed'));
+          }
+        }, 'image/png');
+      });
+    }
+
+    function loadImageFromUrl(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+
+    function downloadWithBackground(bgColor, suffix) {
+      if (!currentCutoutImage) {
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = currentCutoutImage.naturalWidth;
+      canvas.height = currentCutoutImage.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(currentCutoutImage, 0, 0);
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          return;
+        }
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${currentBaseName}-${suffix}.png`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }, 'image/png');
+    }
 
     async function processFile(file) {
       if (!file || !file.type.startsWith('image/')) {
         return;
       }
 
+      isProcessing = true;
+      progressMap = new Map();
+      maxPct = 0;
+
       errorMsg.style.display = 'none';
       errorMsg.textContent = '';
       resultImg.style.display = 'none';
-      downloadBtn.style.display = 'none';
+      downloadActions.style.display = 'none';
+      currentCutoutImage = null;
       dropZone.classList.add('disabled');
       dropZone.textContent = 'processing...';
 
@@ -135,34 +267,40 @@
       }
 
       try {
-        const blob = await removeBackground(file, {
-          model: 'isnet_quint8',
-          progress: (key, current, total) => {
-            if (total > 0) {
-              const pct = Math.min(100, Math.round((current / total) * 100));
-              dropZone.textContent = `processing ${pct}%`;
-            }
-          }
-        });
+        const [preparedInput] = await Promise.all([
+          downscaleImage(file),
+          preloadPromise
+        ]);
+
+        dropZone.textContent = 'removing bg...';
+        const blob = await removeBackground(preparedInput, baseConfig);
 
         currentObjectUrl = URL.createObjectURL(blob);
+        currentCutoutImage = await loadImageFromUrl(currentObjectUrl);
+        currentBaseName = file.name.replace(/\.[^.]+$/, '') || 'resultant';
+
         resultImg.src = currentObjectUrl;
         resultImg.style.display = 'block';
-
-        const baseName = file.name.replace(/\.[^.]+$/, '') || 'resultant';
-        downloadBtn.href = currentObjectUrl;
-        downloadBtn.download = `${baseName}-no-bg.png`;
-        downloadBtn.style.display = 'inline-block';
+        downloadActions.style.display = 'flex';
       } catch (err) {
         console.error(err);
         errorMsg.textContent = 'Failed to process image. Please try another file.';
         errorMsg.style.display = 'block';
       } finally {
+        isProcessing = false;
         dropZone.classList.remove('disabled');
         dropZone.textContent = 'select your file';
         fileInput.value = '';
       }
     }
+
+    downloadBlack.addEventListener('click', () => {
+      downloadWithBackground('#000000', 'black-bg');
+    });
+
+    downloadWhite.addEventListener('click', () => {
+      downloadWithBackground('#ffffff', 'white-bg');
+    });
 
     fileInput.addEventListener('change', (e) => {
       const file = e.target.files?.[0];
