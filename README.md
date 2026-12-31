@@ -1,17 +1,29 @@
 # bg-removal-application
 
-reqiurements are  
+Remove the background from an image, in the browser or from the command line.
 
-python  
+## Web app
 
-pip  
+`index.html` runs entirely in the browser; images are not uploaded to a server.
+It needs an internet connection to download the library and model.
 
+To run it locally (opening the file directly may not work):
 
-command to install some library for application.
+```bash
+python -m http.server 8000
+```
 
-pip install remgb  
+Then open http://localhost:8000.
 
-pip install pillow  
+## Python script
 
-or  
-pip install "rembg[cpu]" pillow
+Requires Python 3.12 or newer (needed by the current rembg) and pip.
+
+```bash
+pip install -r requirements.txt
+python bg-removal.py photo.jpg                  # writes photo-no-bg.png
+python bg-removal.py photo.jpg -o result.png
+```
+
+The first run downloads the model, so it takes longer. Pick another rembg model
+with `-m`, and check that model's license before commercial use.

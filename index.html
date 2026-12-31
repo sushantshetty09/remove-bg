@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>select your file</title>
+  <title>Remove Background</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="preconnect" href="https://staticimgly.com" crossorigin />
   <style>
@@ -38,6 +38,11 @@
 
     #file-input {
       display: none;
+    }
+
+    #drop-zone:focus-visible {
+      outline: 2px solid #ffffff;
+      outline-offset: 3px;
     }
 
     #drop-zone {
@@ -96,6 +101,12 @@
       opacity: 0.85;
     }
 
+    #download-transparent {
+      background: #333333;
+      color: #ffffff;
+      border: 1px solid #ffffff;
+    }
+
     #download-black {
       background: #000000;
       color: #ffffff;
@@ -119,26 +130,30 @@
 </head>
 <body>
   <input type="file" id="file-input" accept="image/*" />
-  <label for="file-input" id="drop-zone">select your file</label>
+  <label for="file-input" id="drop-zone" tabindex="0" role="button">select your file</label>
   <img id="result-img" alt="Output" />
   <div id="download-actions">
+    <button type="button" id="download-transparent" class="download-btn">download transparent</button>
     <button type="button" id="download-black" class="download-btn">download black</button>
     <button type="button" id="download-white" class="download-btn">download white</button>
   </div>
-  <div id="error-msg"></div>
+  <div id="error-msg" role="alert"></div>
 
   <script type="module">
-    import { removeBackground, preload } from 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
+    const LIBRARY_URL = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
 
     const fileInput = document.getElementById('file-input');
     const dropZone = document.getElementById('drop-zone');
     const resultImg = document.getElementById('result-img');
     const downloadActions = document.getElementById('download-actions');
+    const downloadTransparent = document.getElementById('download-transparent');
     const downloadBlack = document.getElementById('download-black');
     const downloadWhite = document.getElementById('download-white');
     const errorMsg = document.getElementById('error-msg');
 
-    const MAX_DIMENSION = 1280;
+    // The library returns output at the input's size, so only cap very large
+    // photos to avoid running out of memory.
+    const MAX_DIMENSION = 4096;
 
     let currentObjectUrl = null;
     let currentCutoutImage = null;
@@ -148,9 +163,6 @@
     let maxPct = 0;
 
     function updateProgress(key, current, total) {
-      if (!isProcessing) {
-        return;
-      }
       if (key && key.startsWith('compute:')) {
         dropZone.textContent = 'removing bg...';
         return;
@@ -172,7 +184,10 @@
       if (pct > maxPct) {
         maxPct = pct;
       }
-      dropZone.textContent = `loading ${maxPct}%`;
+      // Downloads that happen during preload are counted but not shown.
+      if (isProcessing) {
+        dropZone.textContent = `loading ${maxPct}%`;
+      }
     }
 
     const baseConfig = {
@@ -182,7 +197,31 @@
       progress: updateProgress
     };
 
-    const preloadPromise = preload(baseConfig).catch(() => {});
+    let modelPromise = null;
+    let loadAttempt = 0;
+
+    function loadModel() {
+      if (!modelPromise) {
+        // The library caches preload results by config, failures included,
+        // so each retry needs a config that serialises differently.
+        const config = { ...baseConfig, attempt: loadAttempt++ };
+        progressMap = new Map();
+        maxPct = 0;
+        modelPromise = import(LIBRARY_URL)
+          .then(async (lib) => {
+            await lib.preload(config);
+            return { removeBackground: lib.removeBackground, config };
+          })
+          .catch((err) => {
+            modelPromise = null;
+            throw err;
+          });
+      }
+      return modelPromise;
+    }
+
+    // Start downloading early; errors are reported when a file is chosen.
+    loadModel().catch(() => {});
 
     async function downscaleImage(file) {
       const bitmap = await createImageBitmap(file);
@@ -226,8 +265,10 @@
       canvas.width = currentCutoutImage.naturalWidth;
       canvas.height = currentCutoutImage.naturalHeight;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      if (bgColor) {
+        ctx.fillStyle = bgColor;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
       ctx.drawImage(currentCutoutImage, 0, 0);
       canvas.toBlob((blob) => {
         if (!blob) {
@@ -244,15 +285,23 @@
       }, 'image/png');
     }
 
+    function showError(message) {
+      errorMsg.textContent = message;
+      errorMsg.style.display = 'block';
+    }
+
     async function processFile(file) {
-      if (!file || !file.type.startsWith('image/')) {
+      // Drag and drop still fires while the button is disabled.
+      if (!file || isProcessing) {
+        return;
+      }
+      if (!file.type.startsWith('image/')) {
+        showError('That file is not a supported image. Try a JPG, PNG or WebP.');
+        fileInput.value = '';
         return;
       }
 
       isProcessing = true;
-      progressMap = new Map();
-      maxPct = 0;
-
       errorMsg.style.display = 'none';
       errorMsg.textContent = '';
       resultImg.style.display = 'none';
@@ -266,14 +315,16 @@
         currentObjectUrl = null;
       }
 
+      let failure = 'Could not read this image. Try a JPG, PNG or WebP.';
       try {
-        const [preparedInput] = await Promise.all([
-          downscaleImage(file),
-          preloadPromise
-        ]);
+        const preparedInput = await downscaleImage(file);
 
+        failure = 'Could not load the model. Check your connection and try again, or reload the page.';
+        const { removeBackground, config } = await loadModel();
+
+        failure = 'Failed to process image. Please try another file.';
         dropZone.textContent = 'removing bg...';
-        const blob = await removeBackground(preparedInput, baseConfig);
+        const blob = await removeBackground(preparedInput, config);
 
         currentObjectUrl = URL.createObjectURL(blob);
         currentCutoutImage = await loadImageFromUrl(currentObjectUrl);
@@ -284,8 +335,7 @@
         downloadActions.style.display = 'flex';
       } catch (err) {
         console.error(err);
-        errorMsg.textContent = 'Failed to process image. Please try another file.';
-        errorMsg.style.display = 'block';
+        showError(failure);
       } finally {
         isProcessing = false;
         dropZone.classList.remove('disabled');
@@ -293,6 +343,10 @@
         fileInput.value = '';
       }
     }
+
+    downloadTransparent.addEventListener('click', () => {
+      downloadWithBackground(null, 'no-bg');
+    });
 
     downloadBlack.addEventListener('click', () => {
       downloadWithBackground('#000000', 'black-bg');
@@ -305,6 +359,13 @@
     fileInput.addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       processFile(file);
+    });
+
+    dropZone.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !isProcessing) {
+        e.preventDefault();
+        fileInput.click();
+      }
     });
 
     ['dragenter', 'dragover'].forEach((evt) => {
@@ -320,7 +381,8 @@
       document.body.addEventListener(evt, (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (evt === 'drop' || e.target === document.body) {
+        // relatedTarget is null once the drag leaves the window.
+        if (evt === 'drop' || !e.relatedTarget) {
           document.body.classList.remove('dragover');
           dropZone.classList.remove('dragover');
         }
